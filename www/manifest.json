@@ -1,0 +1,24 @@
+{
+  "name": "香港中小學 AI 溫習及出卷助手",
+  "short_name": "HK AI溫書助手",
+  "description": "小一至中六全科拍照重點分析、非向量 PNG 插圖及中英文測驗卷生成器",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#fdfaf1",
+  "theme_color": "#0f766e",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

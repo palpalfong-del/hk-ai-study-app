@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">香港AI溫書助手</string>
+    <string name="title_activity_main">香港AI溫書助手</string>
+    <string name="package_name">hk.edu.aistudy.assistant</string>
+    <string name="custom_url_scheme">hk.edu.aistudy.assistant</string>
+</resources>

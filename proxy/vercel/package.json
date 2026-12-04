@@ -1,0 +1,7 @@
+{
+  "name": "hk-ai-study-proxy-vercel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "香港免 VPN AI 中轉代理（Vercel 新加坡節點 sin1）— 同時支援 Google Gemini 與 OpenRouter / DeepSeek / 通義千問 / OpenAI，內置密碼鎖"
+}

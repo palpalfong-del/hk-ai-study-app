@@ -1,0 +1,12 @@
+name = "hk-ai-study-proxy"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+ALLOWED_ORIGINS = "*"
+OPENROUTER_MODEL = "google/gemini-2.5-flash"
+
+# 請使用 wrangler secret put 設定以下機密變數（不要直接寫入本檔）：
+# npx wrangler secret put APP_ACCESS_CODE
+# npx wrangler secret put OPENROUTER_API_KEY
+# (或 OPENAI_API_KEY / QWEN_API_KEY / DEEPSEEK_API_KEY)

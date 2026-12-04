@@ -1,0 +1,22 @@
+{
+  "name": "hk-ai-study-assistant-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "香港中小學 AI 溫習及出卷助手 — Capacitor 獨立 iOS / Android App + 香港免 VPN AI 中轉代理",
+  "scripts": {
+    "sync:web": "cp ../index.html ./www/index.html && echo 'Synced www/index.html'",
+    "cap:sync": "npx cap sync",
+    "cap:android": "npx cap sync android",
+    "cap:ios": "npx cap sync ios",
+    "icons": "python3 scripts/generate-icons.py",
+    "test:proxy": "node scripts/test-proxy-local.mjs"
+  },
+  "dependencies": {
+    "@capacitor/core": "^7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/ios": "^7.6.11"
+  }
+}
