@@ -1,0 +1,69 @@
+name: Build HK AI Study App (Android APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      proxy_url:
+        description: '你的香港 AI 代理網址（例如 https://hk-ai-study-app-vercel.vercel.app）'
+        required: false
+        default: 'https://hk-ai-study-app-vercel.vercel.app'
+      proxy_passcode:
+        description: '（選填）預先寫入 App 的存取密碼（留空則裝完 App 後自行輸入一次）'
+        required: false
+        default: ''
+
+jobs:
+  build-android-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Bake proxy URL and optional passcode into www/index.html
+        if: ${{ inputs.proxy_url != '' || inputs.proxy_passcode != '' }}
+        env:
+          BAKE_PROXY_URL: ${{ inputs.proxy_url }}
+          BAKE_PROXY_PASSCODE: ${{ inputs.proxy_passcode }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            let html = fs.readFileSync("www/index.html", "utf8");
+            if (process.env.BAKE_PROXY_URL) {
+              html = html.replace(/const DEFAULT_HK_PROXY_URL = [^;]*;/, `const DEFAULT_HK_PROXY_URL = ${JSON.stringify(process.env.BAKE_PROXY_URL)};`);
+            }
+            if (process.env.BAKE_PROXY_PASSCODE) {
+              html = html.replace(/const DEFAULT_HK_PROXY_PASSCODE = [^;]*;/, `const DEFAULT_HK_PROXY_PASSCODE = ${JSON.stringify(process.env.BAKE_PROXY_PASSCODE)};`);
+            }
+            fs.writeFileSync("www/index.html", html, "utf8");
+          '
+
+      - name: Sync Capacitor Android assets
+        run: npx cap sync android
+
+      - name: Build Android Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HK-AI-Study-Assistant-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
