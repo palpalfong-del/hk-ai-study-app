@@ -144,7 +144,12 @@ export async function runChatThroughBackend(body, env = process.env, fetchImpl =
   }
 
   if (chosen === 'gemini') {
-    const model = (env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash').trim();
+    const rawRequested = (env.GEMINI_CHAT_MODEL || 'gemini-3.8-flash').trim();
+    const primaryModel = /^gemini-2\.[05]-/i.test(rawRequested) ? 'gemini-3.8-flash' : rawRequested;
+    const candidateModels = Array.from(
+      new Set([primaryModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.6-flash'])
+    );
+
     const parts = [{ text: userPrompt }];
     for (const img of safeImages) {
       if (img && img.base64) {
@@ -156,34 +161,55 @@ export async function runChatThroughBackend(body, env = process.env, fetchImpl =
         });
       }
     }
-    const payload = {
-      contents: [{ parts }],
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: Number(temperature) || 0.35,
-        maxOutputTokens: Math.max(8192, Number(maxTokens) || 8192)
-      }
+
+    const buildGeminiPayload = (modelId, minimal = false) => {
+      const isG4 = /^gemini-4-/i.test(modelId);
+      const genConfig = minimal
+        ? { responseMimeType: 'application/json' }
+        : isG4
+          ? { responseMimeType: 'application/json', maxOutputTokens: Math.max(8192, Number(maxTokens) || 8192) }
+          : {
+              responseMimeType: 'application/json',
+              temperature: Number(temperature) || 0.35,
+              maxOutputTokens: Math.max(8192, Number(maxTokens) || 8192)
+            };
+      return {
+        contents: [{ parts }],
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        generationConfig: genConfig
+      };
     };
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY.trim())}`;
-    const resp = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const err = new Error(data.error?.message || `Gemini 上游請求失敗 (HTTP ${resp.status})`);
-      err.statusCode = resp.status >= 400 && resp.status < 600 ? resp.status : 502;
-      throw err;
+
+    let lastErr = null;
+    for (const modelId of candidateModels) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY.trim())}`;
+      let resp = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildGeminiPayload(modelId, false))
+      });
+      let data = await resp.json().catch(() => ({}));
+      if (!resp.ok && resp.status === 400) {
+        resp = await fetchImpl(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildGeminiPayload(modelId, true))
+        });
+        data = await resp.json().catch(() => ({}));
+      }
+      if (resp.ok) {
+        const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+        if (text) return { backend: `Google Gemini (${modelId})`, text };
+        lastErr = new Error(`Gemini (${modelId}) 未有回傳文字內容`);
+        lastErr.statusCode = 502;
+        continue;
+      }
+      lastErr = new Error(data.error?.message || `Gemini (${modelId}) 上游請求失敗 (HTTP ${resp.status})`);
+      lastErr.statusCode = resp.status >= 400 && resp.status < 600 ? resp.status : 502;
+      // 若為模型已停用/找不到 (404) 或暫時繁忙 (503) 或 429 免費層單模型限速，自動嘗試下一個現役模型
+      if (![404, 400, 429, 503].includes(resp.status)) break;
     }
-    const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-    if (!text) {
-      const err = new Error('Gemini 未有回傳文字內容');
-      err.statusCode = 502;
-      throw err;
-    }
-    return { backend: `Google Gemini (${model})`, text };
+    throw lastErr || new Error('Gemini 上游請求失敗');
   }
 
   // OpenAI-compatible (OpenRouter / OpenAI / Qwen / DeepSeek / Custom)
@@ -252,31 +278,35 @@ export async function runImageThroughBackend(body, env = process.env, fetchImpl 
   const hasGemini = Boolean(env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim());
   const hasOpenAi = Boolean(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim());
 
-  // 1. Try Gemini Native Image (PNG raster only, zero SVG)
+  // 1. Try Gemini Native Image (PNG raster only, zero SVG) with active 2026 model fallback
   if (hasGemini && preferredBackend !== 'openai_compat') {
-    const imgModel = (env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image').trim();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(imgModel)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY.trim())}`;
-    const resp = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: `${prompt} (Strictly photorealistic or painted raster PNG illustration, NO SVG, NO vector wireframe.)` }] }],
-        generationConfig: { responseModalities: ['IMAGE'] }
-      })
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (resp.ok) {
-      const parts = data.candidates?.[0]?.content?.parts || [];
-      for (const p of parts) {
-        const inline = p.inlineData || p.inline_data;
-        const mime = inline?.mimeType || inline?.mime_type || '';
-        if (inline?.data && isStrictRasterMime(mime)) {
-          return {
-            dataUrl: `data:${mime};base64,${inline.data}`,
-            sourceLabel: `AI 代理・Gemini 點陣插圖 (${mime.split('/')[1].toUpperCase()})`
-          };
+    const primaryImgModel = (env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-lite-image').trim();
+    const imgCandidates = Array.from(new Set([primaryImgModel, 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image']));
+    for (const imgModel of imgCandidates) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(imgModel)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY.trim())}`;
+      const resp = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: `${prompt} (Strictly photorealistic or painted raster PNG illustration, NO SVG, NO vector wireframe.)` }] }],
+          generationConfig: { responseModalities: ['IMAGE'] }
+        })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok) {
+        const parts = data.candidates?.[0]?.content?.parts || [];
+        for (const p of parts) {
+          const inline = p.inlineData || p.inline_data;
+          const mime = inline?.mimeType || inline?.mime_type || '';
+          if (inline?.data && isStrictRasterMime(mime)) {
+            return {
+              dataUrl: `data:${mime};base64,${inline.data}`,
+              sourceLabel: `AI 代理・Gemini 點陣插圖 (${mime.split('/')[1].toUpperCase()})`
+            };
+          }
         }
       }
+      if (![404, 400, 429, 503].includes(resp.status)) break;
     }
   }
 
