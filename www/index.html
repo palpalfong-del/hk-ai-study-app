@@ -2761,8 +2761,8 @@
 
         const GEMINI_CANVAS_TOOL_URL = 'https://gemini.google.com/app';
         const DEFAULT_GEMINI_CANVAS_SHARE_URL = 'https://share.gemini.google/xs02CKyPiCWe';
-        // 獨立 iOS / Android App 可預先填入你的 Vercel / Cloudflare 中轉代理網址及密碼（留空則由用家於 App 內「⚙️」填寫）
-        const DEFAULT_HK_PROXY_URL = '';
+        // 獨立 iOS / Android App 與 iPhone 主畫面全屏模式預設連接你的香港免 VPN 新加坡 Vercel 代理（密碼不寫死，由用家首次輸入一次並永久記住）
+        const DEFAULT_HK_PROXY_URL = 'https://hk-ai-study-app-vercel.vercel.app';
         const DEFAULT_HK_PROXY_PASSCODE = '';
         const GEMINI_CANVAS_PROMPT_HEADER = '請先確保已開啟 Canvas 工具，並使用 Gemini Canvas（Web Code Canvas）原封不動載入及即時預覽我提供的這個單一 HTML 檔案（切勿簡化、刪減或改寫任何功能程式碼），讓我可以直接於 Canvas 預覽視窗免 API Key 使用全部香港中小學 AI 溫習及出卷功能。';
         let INITIAL_CLEAN_HTML = '';
@@ -2778,6 +2778,9 @@
                 }
                 const proto = (window.location.protocol || '').toLowerCase();
                 if (proto === 'capacitor:' || proto === 'ionic:') return true;
+                // iPhone / iPad Safari「加入主畫面」全屏 PWA 模式（自動進入純淨無框獨立 App 介面並記住密碼）
+                if (window.navigator && window.navigator.standalone === true) return true;
+                if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) return true;
             } catch (e) {}
             return false;
         }
@@ -6963,6 +6966,20 @@ ${bodyParts.join('\n')}
         } else {
             initApp();
         }
+
+        // PWA 離線快取註冊（僅於 HTTPS 獨立網頁啟用，提升 iPhone / iPad「加入主畫面」啟動速度）
+        try {
+            if (
+                'serviceWorker' in navigator &&
+                window.location.protocol === 'https:' &&
+                !isRunningInsideGeminiCanvas() &&
+                !(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform())
+            ) {
+                window.addEventListener('load', () => {
+                    navigator.serviceWorker.register('./sw.js').catch(() => {});
+                });
+            }
+        } catch (e) {}
     </script>
 </body>
 </html>
