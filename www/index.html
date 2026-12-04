@@ -1876,6 +1876,18 @@
 
         <!-- 右側：溫習重點、翻翻卡與測驗卷工作區 -->
         <section id="studyPaneCol" class="col-stack">
+            <!-- 清晰錯誤提示卡（取代轉瞬即逝的 Toast，方便即時排查密碼或網絡問題） -->
+            <div id="analysisErrorBanner" class="notice-box notice-err hidden no-print" style="margin:0;align-items:flex-start;justify-content:space-between;gap:10px;">
+                <div style="flex:1;min-width:0;">
+                    <div style="font-weight:800;font-size:13px;margin-bottom:3px;">⚠️ 分析或出題遇到錯誤</div>
+                    <div id="analysisErrorText" style="font-size:12px;line-height:1.5;word-break:break-word;"></div>
+                    <div class="flex flex-wrap gap-2" style="margin-top:8px;">
+                        <button type="button" onclick="openApiKeyModal()" class="btn btn-secondary btn-sm">⚙️ 檢查代理與密碼</button>
+                        <button type="button" onclick="hideAnalysisError()" class="btn btn-secondary btn-sm">關閉提示</button>
+                    </div>
+                </div>
+            </div>
+
             <!-- 空狀態 -->
             <div id="emptyState" class="card center-panel">
                 <div class="hero-icon" id="emptyHeroIcon">📚</div>
@@ -2745,9 +2757,11 @@
 
         const AI_PROVIDER_MODELS = {
             gemini: [
-                { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash（推薦・快速高準確看圖）' },
-                { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro（深度高中 DSE 分析）' },
-                { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview（新一代多模態）' }
+                { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash（推薦預設・快速準確・免費額度支援）' },
+                { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite（極速省額・免費額度支援）' },
+                { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen（最新第四代快速版・免費額度支援）' },
+                { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash（穩定多模態看圖與出卷）' },
+                { id: 'gemini-4-neon', label: 'Gemini 4 Neon（深度理科及高中 DSE 分析・付費層級）' }
             ],
             openai: [
                 { id: 'gpt-4o', label: 'GPT-4o（旗艦看圖與出卷）' },
@@ -3086,7 +3100,8 @@
             const savedProvider = safeLS.getItem(KEY_PREFIX + 'provider');
             const defaultProvider = (isRunningInsideCapacitor() || DEFAULT_HK_PROXY_URL) ? 'hk_proxy' : 'gemini';
             const provider = savedProvider || defaultProvider;
-            const model = safeLS.getItem(KEY_PREFIX + 'model') || 'gemini-2.5-flash';
+            const rawSavedModel = safeLS.getItem(KEY_PREFIX + 'model') || 'gemini-3.8-flash';
+            const model = (provider === 'gemini' && /^gemini-2\.[05]-/i.test(rawSavedModel)) ? 'gemini-3.8-flash' : rawSavedModel;
             const proxyUrl = normalizeProxyBaseUrl(safeLS.getItem(KEY_PREFIX + 'proxy_url') || DEFAULT_HK_PROXY_URL || '');
             const proxyPasscode = readStoredSecret('hk_proxy_passcode') || DEFAULT_HK_PROXY_PASSCODE || '';
             const proxyBackend = safeLS.getItem(KEY_PREFIX + 'proxy_backend') || 'auto';
@@ -3100,6 +3115,95 @@
             return { provider, model, proxyUrl, proxyPasscode, proxyBackend, customBaseUrl, customModelName, customImageUrl, customImageModel, imageEngine, apiKey, auxImageKey };
         }
 
+        function showAnalysisError(msg) {
+            const box = document.getElementById('analysisErrorBanner');
+            const txt = document.getElementById('analysisErrorText');
+            if (txt) txt.textContent = String(msg || '未知錯誤');
+            if (box) box.classList.remove('hidden');
+            if (activeDeviceMode === 'iphone') switchMobilePane('study', true);
+        }
+
+        function hideAnalysisError() {
+            const box = document.getElementById('analysisErrorBanner');
+            if (box) box.classList.add('hidden');
+        }
+
+        function shrinkImageDataUrl(dataUrl, maxDim = 1100, quality = 0.72) {
+            return new Promise((resolve) => {
+                if (!dataUrl || typeof dataUrl !== 'string') return resolve(null);
+                const img = new Image();
+                img.onload = () => {
+                    try {
+                        let w = img.width || maxDim;
+                        let h = img.height || maxDim;
+                        if (w > maxDim || h > maxDim) {
+                            if (w > h) { h = Math.round((h * maxDim) / w); w = maxDim; }
+                            else { w = Math.round((w * maxDim) / h); h = maxDim; }
+                        }
+                        const canvas = document.createElement('canvas');
+                        canvas.width = Math.max(1, w);
+                        canvas.height = Math.max(1, h);
+                        const ctx = canvas.getContext('2d');
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillRect(0, 0, canvas.width, canvas.height);
+                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                        resolve(canvas.toDataURL('image/jpeg', quality));
+                    } catch (e) {
+                        resolve(dataUrl);
+                    }
+                };
+                img.onerror = () => resolve(dataUrl);
+                img.src = dataUrl;
+            });
+        }
+
+        async function prepareImagesWithinByteBudget(images, maxTotalBase64Bytes = 2700000) {
+            if (!Array.isArray(images) || images.length === 0) return [];
+            const calcTotal = (arr) => arr.reduce((sum, img) => sum + ((img && img.base64) ? img.base64.length : 0), 0);
+            let current = images.map(img => ({
+                type: img.type || 'image/jpeg',
+                base64: img.base64 || '',
+                dataUrl: img.dataUrl || `data:${img.type || 'image/jpeg'};base64,${img.base64 || ''}`
+            }));
+            if (calcTotal(current) <= maxTotalBase64Bytes) return current;
+
+            const tiers = [
+                { maxDim: 1120, quality: 0.70 },
+                { maxDim: 920, quality: 0.62 },
+                { maxDim: 760, quality: 0.55 }
+            ];
+            for (const tier of tiers) {
+                const resized = [];
+                for (const item of current) {
+                    const outUrl = await shrinkImageDataUrl(item.dataUrl, tier.maxDim, tier.quality);
+                    const b64 = (outUrl && outUrl.includes(',')) ? outUrl.split(',')[1] : item.base64;
+                    resized.push({ type: 'image/jpeg', base64: b64, dataUrl: outUrl || item.dataUrl });
+                }
+                current = resized;
+                if (calcTotal(current) <= maxTotalBase64Bytes) break;
+            }
+            return current;
+        }
+
+        function splitImagesIntoSafeBatches(images, maxBatchBytes = 2400000, maxPerBatch = 5) {
+            if (!Array.isArray(images) || images.length === 0) return [];
+            const batches = [];
+            let cur = [];
+            let curBytes = 0;
+            for (const img of images) {
+                const sz = (img && img.base64) ? img.base64.length : 0;
+                if (cur.length > 0 && (cur.length >= maxPerBatch || curBytes + sz > maxBatchBytes)) {
+                    batches.push(cur);
+                    cur = [];
+                    curBytes = 0;
+                }
+                cur.push(img);
+                curBytes += sz;
+            }
+            if (cur.length > 0) batches.push(cur);
+            return batches;
+        }
+
         async function callUnifiedAI({ systemInstruction, userPrompt, images = [], temperature = 0.35, maxTokens = 8192 }) {
             const config = getAiConfig();
 
@@ -3107,6 +3211,8 @@
                 if (!isValidProxyUrl(config.proxyUrl)) {
                     throw new Error('尚未設定有效的香港 AI 中轉代理網址（須為 https://...），請按右上角「⚙️」設定。');
                 }
+                // 自動將單次傳送相片壓縮至 Vercel 4.5MB 安全範圍內（<= 2.7MB），防止 HTTP 413 錯誤
+                const safeImages = await prepareImagesWithinByteBudget(images, 2700000);
                 const headers = { 'Content-Type': 'application/json' };
                 if (config.proxyPasscode) headers['X-App-Passcode'] = config.proxyPasscode;
 
@@ -3117,7 +3223,7 @@
                     body: JSON.stringify({
                         systemInstruction,
                         userPrompt,
-                        images: images.map(img => ({
+                        images: safeImages.map(img => ({
                             type: img.type || 'image/jpeg',
                             base64: img.base64
                         })),
@@ -3126,12 +3232,21 @@
                         preferredBackend: config.proxyBackend || 'auto'
                     })
                 });
-                const result = await response.json().catch(() => ({}));
+                const rawText = await response.text().catch(() => '');
+                let result = {};
+                try { result = rawText ? JSON.parse(rawText) : {}; } catch (e) { result = {}; }
                 if (response.status === 401 || response.status === 403) {
-                    throw new Error(result.error || 'App 存取密碼錯誤或未填寫，請按右上角「⚙️」檢查存取密碼。');
+                    throw new Error(result.error || 'App 存取密碼錯誤或未填寫（HTTP 401），請按右上角「⚙️」填入正確密碼。');
+                }
+                if (response.status === 413) {
+                    throw new Error('單批相片容量過大（HTTP 413），請嘗試減少單張解析度或重新上傳。');
+                }
+                if (response.status === 504) {
+                    throw new Error('AI 分析逾時（HTTP 504），請稍候再試一次。');
                 }
                 if (!response.ok) {
-                    throw new Error(result.error || `中轉代理請求失敗 (HTTP ${response.status})`);
+                    const extra = result.error || (rawText && rawText.length < 180 ? rawText : '');
+                    throw new Error(extra || `中轉代理請求失敗 (HTTP ${response.status})`);
                 }
                 if (result.json && typeof result.json === 'object') return result.json;
                 if (result.text) return extractJsonFromText(result.text);
@@ -3149,19 +3264,23 @@
                     });
                 });
 
-                const payload = {
-                    contents: [{ parts }],
-                    systemInstruction: { parts: [{ text: systemInstruction }] },
-                    generationConfig: {
-                        responseMimeType: 'application/json',
-                        temperature,
-                        maxOutputTokens: Math.max(8192, maxTokens)
-                    }
+                const buildGeminiPayload = (modelId, minimal = false) => {
+                    const isG4 = /^gemini-4-/i.test(modelId);
+                    const genConfig = minimal
+                        ? { responseMimeType: 'application/json' }
+                        : isG4
+                            ? { responseMimeType: 'application/json', maxOutputTokens: Math.max(8192, maxTokens) }
+                            : { responseMimeType: 'application/json', temperature, maxOutputTokens: Math.max(8192, maxTokens) };
+                    return {
+                        contents: [{ parts }],
+                        systemInstruction: { parts: [{ text: systemInstruction }] },
+                        generationConfig: genConfig
+                    };
                 };
 
                 const candidateModels = (isRunningInsideGeminiCanvas() && !config.apiKey)
-                    ? Array.from(new Set([config.model, 'gemini-2.5-flash-preview-09-2025', 'gemini-2.5-flash', 'gemini-3-flash-preview']))
-                    : [config.model];
+                    ? Array.from(new Set([config.model, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash-preview-09-2025']))
+                    : Array.from(new Set([config.model, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.6-flash']));
 
                 let lastErrMsg = 'Gemini API 請求失敗（請檢查網絡或 API Key）';
                 for (const modelId of candidateModels) {
@@ -3169,21 +3288,29 @@
                     const safeKey = encodeURIComponent(config.apiKey);
                     const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${safeModel}:generateContent?key=${safeKey}`;
 
-                    const response = await fetchWithRetry(apiUrl, {
+                    let response = await fetchWithRetry(apiUrl, {
                         method: 'POST',
                         referrerPolicy: 'no-referrer',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
+                        body: JSON.stringify(buildGeminiPayload(modelId, false))
                     });
-
-                    const result = await response.json().catch(() => ({}));
+                    let result = await response.json().catch(() => ({}));
+                    if (!response.ok && response.status === 400) {
+                        response = await fetchWithRetry(apiUrl, {
+                            method: 'POST',
+                            referrerPolicy: 'no-referrer',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(buildGeminiPayload(modelId, true))
+                        });
+                        result = await response.json().catch(() => ({}));
+                    }
                     if (response.ok) {
                         const text = result.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
                         if (!text) throw new Error('未能取得 Gemini 回覆內容');
                         return extractJsonFromText(text);
                     }
-                    lastErrMsg = result.error?.message || `Gemini API 請求失敗 (HTTP ${response.status})`;
-                    if (response.status !== 404 && response.status !== 400) break;
+                    lastErrMsg = result.error?.message || `Gemini (${modelId}) API 請求失敗 (HTTP ${response.status})`;
+                    if (![404, 400, 429, 503].includes(response.status)) break;
                 }
                 throw new Error(lastErrMsg);
             }
@@ -4216,11 +4343,13 @@
                 attempts.push(() => callHkProxyImage(prompt, config));
             }
             if (engine === 'gemini-2.5-flash-image') {
+                attempts.push(() => callGeminiNativeImage(prompt, geminiKey, 'gemini-3.1-flash-lite-image'));
+                attempts.push(() => callGeminiNativeImage(prompt, geminiKey, 'gemini-3-pro-image'));
                 attempts.push(() => callGeminiNativeImage(prompt, geminiKey, 'gemini-2.5-flash-image'));
                 attempts.push(() => callGeminiImagen(prompt, geminiKey, 'imagen-3.0-generate-002'));
             } else if (engine === 'imagen-3.0-generate-002') {
                 attempts.push(() => callGeminiImagen(prompt, geminiKey, 'imagen-3.0-generate-002'));
-                attempts.push(() => callGeminiNativeImage(prompt, geminiKey, 'gemini-2.5-flash-image'));
+                attempts.push(() => callGeminiNativeImage(prompt, geminiKey, 'gemini-3.1-flash-lite-image'));
             } else if (engine === 'gpt-image-1') {
                 attempts.push(() => callOpenAiImage(prompt, openaiKey, 'gpt-image-1'));
                 attempts.push(() => callOpenAiImage(prompt, openaiKey, 'dall-e-3'));
@@ -4229,6 +4358,8 @@
             } else {
                 // auto mode
                 if (config.provider === 'gemini' || (geminiKey && geminiKey.startsWith('AIza'))) {
+                    attempts.push(() => callGeminiNativeImage(prompt, geminiKey, 'gemini-3.1-flash-lite-image'));
+                    attempts.push(() => callGeminiNativeImage(prompt, geminiKey, 'gemini-3-pro-image'));
                     attempts.push(() => callGeminiNativeImage(prompt, geminiKey, 'gemini-2.5-flash-image'));
                     attempts.push(() => callGeminiImagen(prompt, geminiKey, 'imagen-3.0-generate-002'));
                 } else if (config.provider === 'openai' || (openaiKey && openaiKey.startsWith('sk-'))) {
@@ -5017,14 +5148,67 @@ ${notesLangRule}
   "rawOcrContent": "從相片整理出的完整課文與圖說文字"
 }`;
 
+            hideAnalysisError();
             try {
-                const parsed = await callUnifiedAI({
-                    systemInstruction,
-                    userPrompt: `請全面分析這 ${currentWorkspace.studyImages.length} 張【${grade}・${subjMeta.displayName}】課本相片，嚴格依照輸出語言【${notesLang}】${isBilingualNotes ? '（每項標題、重點條目、貼士、圖解、詞語及翻翻卡均必須提供完整中英雙語對照！）' : isEnglishNotes ? '（ALL notes fields MUST be in English!）' : ''}產出結構化溫習重點 JSON。`,
-                    images: currentWorkspace.studyImages,
-                    temperature: 0.3,
-                    maxTokens: 8192
-                });
+                const cfg = getAiConfig();
+                const batches = cfg.provider === 'hk_proxy'
+                    ? splitImagesIntoSafeBatches(currentWorkspace.studyImages, 2400000, 5)
+                    : [currentWorkspace.studyImages];
+
+                let parsed = null;
+                if (batches.length <= 1) {
+                    parsed = await callUnifiedAI({
+                        systemInstruction,
+                        userPrompt: `請全面分析這 ${currentWorkspace.studyImages.length} 張【${grade}・${subjMeta.displayName}】課本相片，嚴格依照輸出語言【${notesLang}】${isBilingualNotes ? '（每項標題、重點條目、貼士、圖解、詞語及翻翻卡均必須提供完整中英雙語對照！）' : isEnglishNotes ? '（ALL notes fields MUST be in English!）' : ''}產出結構化溫習重點 JSON。`,
+                        images: currentWorkspace.studyImages,
+                        temperature: 0.3,
+                        maxTokens: 8192
+                    });
+                } else {
+                    // 自動多批辨識模式：每次僅送安全容量內的 4-5 張相片，徹底解決 Vercel 4.5MB 限制並免除用戶手動限張數
+                    const extractedChunks = [];
+                    let pageOffset = 1;
+                    for (let bi = 0; bi < batches.length; bi++) {
+                        const batchImgs = batches[bi];
+                        const startP = pageOffset;
+                        const endP = pageOffset + batchImgs.length - 1;
+                        pageOffset = endP + 1;
+                        const pct = Math.min(52, 15 + Math.round(((bi + 1) / (batches.length + 1)) * 40));
+                        setMainLoading(
+                            true,
+                            `步驟 1/2：自動分批辨識課本相片（第 ${bi + 1} / ${batches.length} 批）...`,
+                            `正安全處理第 ${startP}–${endP} 頁（共 ${currentWorkspace.studyImages.length} 頁），無須手動分次上傳`,
+                            pct
+                        );
+                        const chunkRes = await callUnifiedAI({
+                            systemInstruction: `${pedagogy}\n你是專業 OCR 及課本圖文整理助手。請只輸出合法純 JSON：{"pageRange":"第 ${startP}-${endP} 頁","ocrText":"完整課文與算式文字","diagramNotes":"圖表／實驗／地圖觀察重點","keyFacts":["核心重點1","核心重點2"]}`,
+                            userPrompt: `請完整辨識這 ${batchImgs.length} 張【${grade}・${subjMeta.displayName}】課本相片（第 ${startP}–${endP} 頁）的所有課文、算式、詞語及圖表內容，並輸出 JSON。`,
+                            images: batchImgs,
+                            temperature: 0.2,
+                            maxTokens: 4096
+                        });
+                        extractedChunks.push({
+                            pageRange: chunkRes.pageRange || `第 ${startP}-${endP} 頁`,
+                            ocrText: chunkRes.ocrText || '',
+                            diagramNotes: chunkRes.diagramNotes || '',
+                            keyFacts: Array.isArray(chunkRes.keyFacts) ? chunkRes.keyFacts : []
+                        });
+                    }
+
+                    setMainLoading(
+                        true,
+                        '步驟 1/2：全部相片辨識完成！正在整合完整溫習重點...',
+                        `已彙整全套 ${currentWorkspace.studyImages.length} 頁內容，正編排筆記與翻翻卡...`,
+                        58
+                    );
+                    parsed = await callUnifiedAI({
+                        systemInstruction,
+                        userPrompt: `以下是從全部 ${currentWorkspace.studyImages.length} 張【${grade}・${subjMeta.displayName}】課本相片分批辨識整理出來的完整課文與圖表資料，請據此整合並嚴格依照輸出語言【${notesLang}】${isBilingualNotes ? '（每項標題、重點條目、貼士、圖解、詞語及翻翻卡均必須提供完整中英雙語對照！）' : isEnglishNotes ? '（ALL notes fields MUST be in English!）' : ''}產出完整結構化溫習重點 JSON：\n\n${JSON.stringify(extractedChunks)}`,
+                        images: [],
+                        temperature: 0.3,
+                        maxTokens: 8192
+                    });
+                }
 
                 currentWorkspace.analysisData = parsed;
                 currentWorkspace.flashcardMastered = {};
@@ -5048,6 +5232,7 @@ ${notesLangRule}
             } catch (err) {
                 console.error('Analyze Error:', err);
                 setMainLoading(false);
+                showAnalysisError(err.message);
                 showToast(`分析失敗：${err.message}`, 'error');
             }
         }
@@ -6125,7 +6310,7 @@ ${illusRule}
             document.getElementById('toastIcon').textContent = type === 'success' ? '✅' : type === 'error' ? '❌' : '💡';
             toast.classList.add('show');
             if (toastTimer) clearTimeout(toastTimer);
-            toastTimer = setTimeout(() => toast.classList.remove('show'), 3800);
+            toastTimer = setTimeout(() => toast.classList.remove('show'), type === 'error' ? 7500 : 3800);
         }
 
         // =========================================================
