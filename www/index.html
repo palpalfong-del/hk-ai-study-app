@@ -3168,9 +3168,9 @@
             if (calcTotal(current) <= maxTotalBase64Bytes) return current;
 
             const tiers = [
-                { maxDim: 1120, quality: 0.70 },
-                { maxDim: 920, quality: 0.62 },
-                { maxDim: 760, quality: 0.55 }
+                { maxDim: 1080, quality: 0.68 },
+                { maxDim: 920, quality: 0.60 },
+                { maxDim: 760, quality: 0.54 }
             ];
             for (const tier of tiers) {
                 const resized = [];
@@ -3185,7 +3185,7 @@
             return current;
         }
 
-        function splitImagesIntoSafeBatches(images, maxBatchBytes = 2400000, maxPerBatch = 5) {
+        function splitImagesIntoSafeBatches(images, maxBatchBytes = 2700000, maxPerBatch = 8) {
             if (!Array.isArray(images) || images.length === 0) return [];
             const batches = [];
             let cur = [];
@@ -3204,15 +3204,15 @@
             return batches;
         }
 
-        async function callUnifiedAI({ systemInstruction, userPrompt, images = [], temperature = 0.35, maxTokens = 8192 }) {
+        async function callUnifiedAI({ systemInstruction, userPrompt, images = [], temperature = 0.35, maxTokens = 8192, fastMode = false }) {
             const config = getAiConfig();
 
             if (config.provider === 'hk_proxy') {
                 if (!isValidProxyUrl(config.proxyUrl)) {
                     throw new Error('尚未設定有效的香港 AI 中轉代理網址（須為 https://...），請按右上角「⚙️」設定。');
                 }
-                // 自動將單次傳送相片壓縮至 Vercel 4.5MB 安全範圍內（<= 2.7MB），防止 HTTP 413 錯誤
-                const safeImages = await prepareImagesWithinByteBudget(images, 2700000);
+                // 自動將單次傳送相片壓縮至 Vercel 4.5MB 安全範圍內（<= 2.95MB），1-10 張相一次過搞掂，大幅提速
+                const safeImages = await prepareImagesWithinByteBudget(images, 2950000);
                 const headers = { 'Content-Type': 'application/json' };
                 if (config.proxyPasscode) headers['X-App-Passcode'] = config.proxyPasscode;
 
@@ -3229,6 +3229,7 @@
                         })),
                         temperature,
                         maxTokens,
+                        fastMode: Boolean(fastMode),
                         preferredBackend: config.proxyBackend || 'auto'
                     })
                 });
@@ -3266,11 +3267,20 @@
 
                 const buildGeminiPayload = (modelId, minimal = false) => {
                     const isG4 = /^gemini-4-/i.test(modelId);
-                    const genConfig = minimal
-                        ? { responseMimeType: 'application/json' }
-                        : isG4
-                            ? { responseMimeType: 'application/json', maxOutputTokens: Math.max(8192, maxTokens) }
-                            : { responseMimeType: 'application/json', temperature, maxOutputTokens: Math.max(8192, maxTokens) };
+                    const isG3OrG4 = /^gemini-[34]/i.test(modelId);
+                    if (minimal) {
+                        return {
+                            contents: [{ parts }],
+                            systemInstruction: { parts: [{ text: systemInstruction }] },
+                            generationConfig: { responseMimeType: 'application/json' }
+                        };
+                    }
+                    const genConfig = {
+                        responseMimeType: 'application/json',
+                        maxOutputTokens: Math.max(8192, maxTokens)
+                    };
+                    if (!isG4) genConfig.temperature = temperature;
+                    if (isG3OrG4) genConfig.thinkingConfig = { thinkingLevel: 'low' };
                     return {
                         contents: [{ parts }],
                         systemInstruction: { parts: [{ text: systemInstruction }] },
@@ -5151,8 +5161,10 @@ ${notesLangRule}
             hideAnalysisError();
             try {
                 const cfg = getAiConfig();
-                const batches = cfg.provider === 'hk_proxy'
-                    ? splitImagesIntoSafeBatches(currentWorkspace.studyImages, 2400000, 5)
+                // 1-10 張相片自動壓縮至安全 2.95MB 內一次過單次請求搞掂（提速 3 倍）；11-30 張才啟用並行分批辨識
+                const useMultiBatch = cfg.provider === 'hk_proxy' && currentWorkspace.studyImages.length > 10;
+                const batches = useMultiBatch
+                    ? splitImagesIntoSafeBatches(currentWorkspace.studyImages, 2700000, 8)
                     : [currentWorkspace.studyImages];
 
                 let parsed = null;
@@ -5165,34 +5177,49 @@ ${notesLangRule}
                         maxTokens: 8192
                     });
                 } else {
-                    // 自動多批辨識模式：每次僅送安全容量內的 4-5 張相片，徹底解決 Vercel 4.5MB 限制並免除用戶手動限張數
-                    const extractedChunks = [];
+                    // 11-30 張大份量課本：以極速模式（fastMode）並行 2 批同步辨識，大幅縮短等待時間
+                    const batchSpecs = [];
                     let pageOffset = 1;
                     for (let bi = 0; bi < batches.length; bi++) {
-                        const batchImgs = batches[bi];
                         const startP = pageOffset;
-                        const endP = pageOffset + batchImgs.length - 1;
+                        const endP = pageOffset + batches[bi].length - 1;
                         pageOffset = endP + 1;
-                        const pct = Math.min(52, 15 + Math.round(((bi + 1) / (batches.length + 1)) * 40));
-                        setMainLoading(
-                            true,
-                            `步驟 1/2：自動分批辨識課本相片（第 ${bi + 1} / ${batches.length} 批）...`,
-                            `正安全處理第 ${startP}–${endP} 頁（共 ${currentWorkspace.studyImages.length} 頁），無須手動分次上傳`,
-                            pct
-                        );
-                        const chunkRes = await callUnifiedAI({
-                            systemInstruction: `${pedagogy}\n你是專業 OCR 及課本圖文整理助手。請只輸出合法純 JSON：{"pageRange":"第 ${startP}-${endP} 頁","ocrText":"完整課文與算式文字","diagramNotes":"圖表／實驗／地圖觀察重點","keyFacts":["核心重點1","核心重點2"]}`,
-                            userPrompt: `請完整辨識這 ${batchImgs.length} 張【${grade}・${subjMeta.displayName}】課本相片（第 ${startP}–${endP} 頁）的所有課文、算式、詞語及圖表內容，並輸出 JSON。`,
-                            images: batchImgs,
-                            temperature: 0.2,
-                            maxTokens: 4096
-                        });
-                        extractedChunks.push({
-                            pageRange: chunkRes.pageRange || `第 ${startP}-${endP} 頁`,
-                            ocrText: chunkRes.ocrText || '',
-                            diagramNotes: chunkRes.diagramNotes || '',
-                            keyFacts: Array.isArray(chunkRes.keyFacts) ? chunkRes.keyFacts : []
-                        });
+                        batchSpecs.push({ bi, imgs: batches[bi], startP, endP });
+                    }
+                    const extractedChunks = new Array(batchSpecs.length);
+                    let doneCount = 0;
+                    setMainLoading(
+                        true,
+                        `步驟 1/2：極速並行辨識 ${currentWorkspace.studyImages.length} 張課本相片（共 ${batchSpecs.length} 批）...`,
+                        `正同步處理各頁課文與圖表，無須手動分次上傳`,
+                        22
+                    );
+                    for (let i = 0; i < batchSpecs.length; i += 2) {
+                        const group = batchSpecs.slice(i, i + 2);
+                        await Promise.all(group.map(async (spec) => {
+                            const chunkRes = await callUnifiedAI({
+                                systemInstruction: `${pedagogy}\n你是專業 OCR 及課本圖文整理助手。請只輸出合法純 JSON：{"pageRange":"第 ${spec.startP}-${spec.endP} 頁","ocrText":"完整課文與算式文字","diagramNotes":"圖表／實驗／地圖觀察重點","keyFacts":["核心重點1","核心重點2"]}`,
+                                userPrompt: `請完整辨識這 ${spec.imgs.length} 張【${grade}・${subjMeta.displayName}】課本相片（第 ${spec.startP}–${spec.endP} 頁）的所有課文、算式、詞語及圖表內容，並輸出 JSON。`,
+                                images: spec.imgs,
+                                temperature: 0.2,
+                                maxTokens: 4096,
+                                fastMode: true
+                            });
+                            extractedChunks[spec.bi] = {
+                                pageRange: chunkRes.pageRange || `第 ${spec.startP}-${spec.endP} 頁`,
+                                ocrText: chunkRes.ocrText || '',
+                                diagramNotes: chunkRes.diagramNotes || '',
+                                keyFacts: Array.isArray(chunkRes.keyFacts) ? chunkRes.keyFacts : []
+                            };
+                            doneCount++;
+                            const pct = Math.min(54, 22 + Math.round((doneCount / batchSpecs.length) * 32));
+                            setMainLoading(
+                                true,
+                                `步驟 1/2：已完成 ${doneCount} / ${batchSpecs.length} 批相片辨識...`,
+                                `正繼續整合全套 ${currentWorkspace.studyImages.length} 頁內容`,
+                                pct
+                            );
+                        }));
                     }
 
                     setMainLoading(
@@ -5428,7 +5455,7 @@ ${notesLangRule}
         function buildBatchSpec(counts) {
             const items = QUESTION_TYPES.filter(t => (counts[t.id] || 0) > 0).map(t => ({ ...t, count: counts[t.id] }));
             const total = items.reduce((s, x) => s + x.count, 0);
-            if (total <= 16) return [items];
+            if (total <= 24) return [items];
 
             // 自動拆分兩批（甲部客觀題、乙部問答／應用題），避免超長 JSON 截斷
             const batchA = [];
@@ -5683,23 +5710,29 @@ ${illusRule}
             const progBox = document.getElementById('examIllustrationProgress');
             const progTxt = document.getElementById('examIllustrationProgressText');
             progBox.classList.remove('hidden');
+            let completed = 0;
+            progTxt.textContent = `正在同步生成 ${targets.length} 張非向量精美插圖 (PNG)...`;
 
-            for (let i = 0; i < targets.length; i++) {
-                const q = targets[i];
-                progTxt.textContent = `正在生成第 ${i + 1} / ${targets.length} 張非向量精美插圖 (PNG)：第 ${q.id} 題...`;
-                try {
-                    const res = await generateQuestionIllustration(q, activeStage, paper.subjectShort || paper.subject, paper.language);
-                    if (res && isValidRasterDataUrl(res.dataUrl)) {
-                        q.illustrationDataUrl = res.dataUrl;
-                        q.illustrationSource = res.sourceLabel;
+            for (let i = 0; i < targets.length; i += 3) {
+                const chunk = targets.slice(i, i + 3);
+                await Promise.all(chunk.map(async (q) => {
+                    try {
+                        const res = await generateQuestionIllustration(q, activeStage, paper.subjectShort || paper.subject, paper.language);
+                        if (res && isValidRasterDataUrl(res.dataUrl)) {
+                            q.illustrationDataUrl = res.dataUrl;
+                            q.illustrationSource = res.sourceLabel;
+                            updateSingleQuestionIllustrationDom(q);
+                        }
+                    } catch (e) {
+                        const fb = renderHighResRasterIllustration(q, activeStage, paper.subjectShort || paper.subject, paper.language);
+                        q.illustrationDataUrl = fb.dataUrl;
+                        q.illustrationSource = fb.sourceLabel;
                         updateSingleQuestionIllustrationDom(q);
+                    } finally {
+                        completed++;
+                        progTxt.textContent = `已完成 ${completed} / ${targets.length} 張非向量精美插圖 (PNG)...`;
                     }
-                } catch (e) {
-                    const fb = renderHighResRasterIllustration(q, activeStage, paper.subjectShort || paper.subject, paper.language);
-                    q.illustrationDataUrl = fb.dataUrl;
-                    q.illustrationSource = fb.sourceLabel;
-                    updateSingleQuestionIllustrationDom(q);
-                }
+                }));
             }
 
             progBox.classList.add('hidden');

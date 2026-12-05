@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hk-ai-study-pwa-v3';
+const CACHE_NAME = 'hk-ai-study-pwa-v4';
 const CORE_ASSETS = [
   './',
   './index.html',
