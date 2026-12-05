@@ -118,7 +118,8 @@ export async function runChatThroughBackend(body, env = process.env, fetchImpl =
     images = [],
     temperature = 0.35,
     maxTokens = 8192,
-    preferredBackend = 'auto'
+    preferredBackend = 'auto',
+    fastMode = false
   } = body || {};
 
   if (!userPrompt || typeof userPrompt !== 'string') {
@@ -145,10 +146,11 @@ export async function runChatThroughBackend(body, env = process.env, fetchImpl =
 
   if (chosen === 'gemini') {
     const rawRequested = (env.GEMINI_CHAT_MODEL || 'gemini-3.8-flash').trim();
-    const primaryModel = /^gemini-2\.[05]-/i.test(rawRequested) ? 'gemini-3.8-flash' : rawRequested;
-    const candidateModels = Array.from(
-      new Set([primaryModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.6-flash'])
-    );
+    const baseModel = /^gemini-2\.[05]-/i.test(rawRequested) ? 'gemini-3.8-flash' : rawRequested;
+    // fastMode（例如多頁 OCR 預提取）優先用極速模型，一般重點整理／出卷用 3.8-flash + 低思考延遲
+    const candidateModels = fastMode
+      ? Array.from(new Set(['gemini-3.5-flash-lite', baseModel, 'gemini-3.8-flash', 'gemini-4-hydrogen']))
+      : Array.from(new Set([baseModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.6-flash']));
 
     const parts = [{ text: userPrompt }];
     for (const img of safeImages) {
@@ -164,15 +166,25 @@ export async function runChatThroughBackend(body, env = process.env, fetchImpl =
 
     const buildGeminiPayload = (modelId, minimal = false) => {
       const isG4 = /^gemini-4-/i.test(modelId);
-      const genConfig = minimal
-        ? { responseMimeType: 'application/json' }
-        : isG4
-          ? { responseMimeType: 'application/json', maxOutputTokens: Math.max(8192, Number(maxTokens) || 8192) }
-          : {
-              responseMimeType: 'application/json',
-              temperature: Number(temperature) || 0.35,
-              maxOutputTokens: Math.max(8192, Number(maxTokens) || 8192)
-            };
+      const isG3OrG4 = /^gemini-[34]/i.test(modelId);
+      if (minimal) {
+        return {
+          contents: [{ parts }],
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          generationConfig: { responseMimeType: 'application/json' }
+        };
+      }
+      const genConfig = {
+        responseMimeType: 'application/json',
+        maxOutputTokens: Math.max(8192, Number(maxTokens) || 8192)
+      };
+      if (!isG4) {
+        genConfig.temperature = Number(temperature) || 0.35;
+      }
+      // 降低 Gemini 3 / 4 預設深度思考耗時（由 medium/high 降至 low），大幅加快 2-3 倍反應速度
+      if (isG3OrG4) {
+        genConfig.thinkingConfig = { thinkingLevel: 'low' };
+      }
       return {
         contents: [{ parts }],
         systemInstruction: { parts: [{ text: systemInstruction }] },
